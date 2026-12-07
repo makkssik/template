@@ -93,7 +93,10 @@ func TestOperation(t *testing.T) {
 				}
 			}
 			if tc.wantErr == nil {
-				observer.EXPECT().Completed(t.Context(), id).Do(func(context.Context, uuid.UUID) {
+				observer.EXPECT().Completed(t.Context(), gomock.Any()).Do(func(_ context.Context, completed trip.Trip) {
+					if completed != saved {
+						t.Fatal("wrong completed trip")
+					}
 					if !committed {
 						t.Fatal("completion event emitted before commit")
 					}

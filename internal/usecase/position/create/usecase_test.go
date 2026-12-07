@@ -86,7 +86,10 @@ func TestCreatePosition(t *testing.T) {
 						t.Fatal("canceled before commit")
 					}
 				})
-				events.EXPECT().Saved(gomock.Any(), input.TripID).Do(func(context.Context, uuid.UUID) {
+				events.EXPECT().Saved(gomock.Any(), gomock.Any()).Do(func(_ context.Context, point position.Position) {
+					if point.TripID != input.TripID || point.ID != 42 {
+						t.Fatal("wrong saved position")
+					}
 					if !committed {
 						t.Fatal("event before commit")
 					}

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/makkssik/template/internal/domain/position"
 	domaintrip "github.com/makkssik/template/internal/domain/trip"
 	"github.com/makkssik/template/internal/infra/postgres"
 	positionrepo "github.com/makkssik/template/internal/repository/position"
@@ -34,7 +35,7 @@ func (o *positionObserver) Cancel(context.Context, uuid.UUID) {
 	o.canceled++
 }
 
-func (o *positionObserver) Saved(context.Context, uuid.UUID) {
+func (o *positionObserver) Saved(context.Context, position.Position) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.saved++

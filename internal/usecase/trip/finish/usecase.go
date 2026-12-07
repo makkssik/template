@@ -39,7 +39,7 @@ func (s *Usecase) FinishTrip(ctx context.Context, tripID uuid.UUID) (*domaintrip
 	if err != nil {
 		return nil, fmt.Errorf("finish trip: %w", err)
 	}
-	s.events.Completed(ctx, trip.TripID)
+	s.events.Completed(ctx, *trip)
 	return trip, nil
 }
 

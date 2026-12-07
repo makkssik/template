@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"google.golang.org/grpc"
+
 	"github.com/makkssik/template/internal/config"
 	"github.com/makkssik/template/internal/container"
 )
@@ -36,12 +38,23 @@ func run(parent context.Context) error {
 	}
 	pool, server := application.Pool, application.Server
 	application.Positions.Start(context.WithoutCancel(parent))
-	serverErrors := make(chan error, 1)
+	serverErrors := make(chan error, 2)
+
+	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(parent))
+	defer cancelWork()
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		application.Consumer.Run(ctx, workCtx)
+	}()
+	go func() {
+		serverErrors <- application.GRPC.Serve(application.GRPCListener)
+	}()
 
 	go func() {
 		serverErrors <- server.ListenAndServe()
 	}()
-	application.Logger.InfoContext(ctx, "service started", "http_addr", cfg.HTTPAddr)
+	application.Logger.InfoContext(ctx, "service started", "http_addr", cfg.HTTPAddr, "grpc_addr", cfg.GRPCAddr)
 
 	var serverErr error
 	select {
@@ -54,18 +67,39 @@ func run(parent context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), cfg.ShutdownTimeout)
 	defer cancel()
 
+	application.Streams.Close()
+	drained := make(chan struct{})
+	go func() {
+		application.GRPC.GracefulStop()
+		<-consumerDone
+		application.Consumer.Close()
+		close(drained)
+	}()
+
 	shutdownErr := server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		shutdownErr = errors.Join(shutdownErr, server.Close())
 	}
 
+	select {
+	case <-drained:
+	case <-shutdownCtx.Done():
+		cancelWork()
+		application.GRPC.Stop()
+		return fmt.Errorf("shutdown timeout, forcing exit: %w", errors.Join(shutdownCtx.Err(), shutdownErr))
+	}
+
 	shutdownErr = errors.Join(shutdownErr, application.Positions.Shutdown(shutdownCtx))
 	application.Push.Close()
+	if err := application.Kafka.Flush(shutdownCtx); err != nil {
+		application.Logger.WarnContext(shutdownCtx, "flush Kafka", "error", err)
+	}
 	if err := application.Telemetry.Shutdown(shutdownCtx); err != nil {
 		application.Logger.WarnContext(shutdownCtx, "shutdown telemetry", "error", err)
 	}
 	poolClosed := make(chan struct{})
 	go func() {
+		application.Kafka.Close()
 		pool.Close()
 		close(poolClosed)
 	}()
@@ -79,8 +113,8 @@ func run(parent context.Context) error {
 		return fmt.Errorf("shutdown service: %w", shutdownErr)
 	}
 
-	if serverErr != nil && !errors.Is(serverErr, http.ErrServerClosed) {
-		return fmt.Errorf("serve HTTP: %w", serverErr)
+	if serverErr != nil && !errors.Is(serverErr, http.ErrServerClosed) && !errors.Is(serverErr, grpc.ErrServerStopped) {
+		return fmt.Errorf("serve: %w", serverErr)
 	}
 	application.Logger.InfoContext(shutdownCtx, "service stopped")
 	return nil

@@ -13,30 +13,44 @@ import (
 )
 
 func (t *tripsRepository) CreateTrip(ctx context.Context, trip trips.Trip) error {
-	query, args, err := sq.Insert("trips").
-		Columns("id", "user_id", "driver_id", "start_latitude", "start_longitude",
-			"end_latitude", "end_longitude", "price", "status", "started_at",
-			"finished_at", "created_at", "updated_at").
-		Values(trip.TripID, trip.UserID, trip.DriverID,
-			trip.StartPoint.Latitude, trip.StartPoint.Longitude,
-			trip.EndPoint.Latitude, trip.EndPoint.Longitude,
-			trip.Price, string(trip.Status), trip.StartedAt, trip.FinishedAt,
-			trip.CreatedAt, trip.UpdatedAt).
-		PlaceholderFormat(sq.Dollar).
-		ToSql()
+	query := tripInsert().Values(tripValues(trip)...)
+	_, err := t.execTripInsert(ctx, query)
+	return err
+}
+
+func tripInsert() sq.InsertBuilder {
+	return sq.Insert("trips").Columns(
+		"id", "user_id", "driver_id", "start_latitude", "start_longitude",
+		"end_latitude", "end_longitude", "price", "status", "started_at",
+		"finished_at", "created_at", "updated_at",
+	)
+}
+
+func tripValues(trip trips.Trip) []any {
+	return []any{
+		trip.TripID, trip.UserID, trip.DriverID,
+		trip.StartPoint.Latitude, trip.StartPoint.Longitude,
+		trip.EndPoint.Latitude, trip.EndPoint.Longitude,
+		trip.Price, string(trip.Status), trip.StartedAt, trip.FinishedAt,
+		trip.CreatedAt, trip.UpdatedAt,
+	}
+}
+
+func (t *tripsRepository) execTripInsert(ctx context.Context, insert sq.InsertBuilder) (bool, error) {
+	query, args, err := insert.PlaceholderFormat(sq.Dollar).ToSql()
 	if err != nil {
-		return fmt.Errorf("build create trip query: %w", err)
+		return false, fmt.Errorf("build create trip query: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, t.queryTimeout)
 	defer cancel()
-	_, err = postgres.ExecutorFromContext(ctx, t.pool).Exec(ctx, query, args...)
+	tag, err := postgres.ExecutorFromContext(ctx, t.pool).Exec(ctx, query, args...)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "trips_active_driver_uidx" {
-			return fmt.Errorf("create trip: %w: %w", trips.ErrDriverBusy, err)
+			return false, fmt.Errorf("create trip: %w: %w", trips.ErrDriverBusy, err)
 		}
-		return fmt.Errorf("create trip: %w", err)
+		return false, fmt.Errorf("create trip: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }
