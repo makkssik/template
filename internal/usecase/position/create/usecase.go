@@ -40,7 +40,7 @@ func (s *Usecase) CreatePosition(ctx context.Context, opts Input) (*position.Pos
 		return nil, fmt.Errorf("create position: %w", err)
 	}
 	s.positionRequestCanceler.Cancel(ctx, point.TripID)
-	s.events.Saved(ctx, point.TripID)
+	s.events.Saved(ctx, *savedPosition)
 	return savedPosition, nil
 }
 

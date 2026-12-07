@@ -318,13 +318,13 @@ func (r *queryRecorder) statements() []string {
 
 type completionRecorder struct{ tripID uuid.UUID }
 
-func (r *completionRecorder) Completed(_ context.Context, id uuid.UUID) {
-	r.tripID = id
+func (r *completionRecorder) Completed(_ context.Context, value domaintrip.Trip) {
+	r.tripID = value.TripID
 }
 
 type completionCounter struct{ count atomic.Int32 }
 
-func (r *completionCounter) Completed(context.Context, uuid.UUID) {
+func (r *completionCounter) Completed(context.Context, domaintrip.Trip) {
 	r.count.Add(1)
 }
 

@@ -23,5 +23,5 @@ type txManager interface {
 }
 
 type events interface {
-	Completed(context.Context, uuid.UUID)
+	Completed(context.Context, trip.Trip)
 }

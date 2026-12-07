@@ -29,5 +29,5 @@ type positionRequestCanceler interface {
 }
 
 type events interface {
-	Saved(context.Context, uuid.UUID)
+	Saved(context.Context, position.Position)
 }
