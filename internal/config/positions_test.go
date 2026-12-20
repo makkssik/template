@@ -9,6 +9,8 @@ import (
 
 func TestPositionConfiguration(t *testing.T) {
 	valid := config.Config{
+		StreamBuffer: 32,
+		GRPCAddr:     ":9091", PushTransport: "http", Brokers: []string{"localhost:9092"}, EventsTopic: "events", CommandsTopic: "commands", DLQTopic: "dlq", Group: "test", BrokerTimeout: time.Second,
 		HTTPAddr:                "localhost:8080",
 		HTTPReadTimeout:         time.Second,
 		HTTPReadHeaderTimeout:   time.Second,

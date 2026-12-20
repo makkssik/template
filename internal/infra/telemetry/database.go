@@ -39,7 +39,7 @@ func NewDatabaseTracer(tp trace.TracerProvider, mp metric.MeterProvider) (*Datab
 
 func (t *DatabaseTracer) TraceQueryStart(ctx context.Context, c *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	info := queryInfo{started: time.Now()}
-	fields := strings.Fields(strings.ToUpper(data.SQL))
+	fields := statementFields(data.SQL)
 	if len(fields) > 0 {
 		info.operation = fields[0]
 	}
@@ -47,6 +47,24 @@ func (t *DatabaseTracer) TraceQueryStart(ctx context.Context, c *pgx.Conn, data 
 	ctx = t.tracer.TraceQueryStart(ctx, c, data)
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("db.operation.name", info.operation), attribute.String("db.collection.name", info.collection))
 	return context.WithValue(ctx, queryKey{}, info)
+}
+
+func statementFields(sql string) []string {
+	fields := strings.Fields(strings.ToUpper(sql))
+	if len(fields) == 0 || fields[0] != "WITH" {
+		return fields
+	}
+	depth := 0
+	for i, field := range fields {
+		if depth == 0 {
+			switch field {
+			case "SELECT", "INSERT", "UPDATE", "DELETE":
+				return fields[i:]
+			}
+		}
+		depth += strings.Count(field, "(") - strings.Count(field, ")")
+	}
+	return fields
 }
 
 func queryCollection(fields []string) string {
@@ -60,7 +78,7 @@ func queryCollection(fields []string) string {
 	case "INSERT":
 		keyword = "INTO"
 	case "UPDATE":
-		keyword = "UPDATE"
+		keyword = fields[0]
 	default:
 		return ""
 	}

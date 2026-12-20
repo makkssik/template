@@ -21,16 +21,13 @@ import (
 	"github.com/makkssik/template/internal/infra/postgres"
 	"github.com/makkssik/template/internal/repository/history"
 	"github.com/makkssik/template/internal/repository/trip"
+	"github.com/makkssik/template/internal/testconfig"
 	"github.com/makkssik/template/internal/usecase/trip/create"
 	"github.com/makkssik/template/internal/usecase/trip/finish"
 )
 
-func database(t *testing.T, tracer pgx.QueryTracer) *pgxpool.Pool {
+func database(t *testing.T, dsn string, tracer pgx.QueryTracer) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Fatal("TEST_DATABASE_URL must point to a PostgreSQL database for integration tests")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	admin, err := pgxpool.New(ctx, dsn)
@@ -94,7 +91,7 @@ func (r *creationRecorder) Created(_ context.Context, id uuid.UUID) {
 }
 
 func TestCreateTimestampsRoundTrip(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	historyRepo := history.NewPostgresqlRepository(pool, 5*time.Second)
 	tx := postgres.NewTxManager(pool, 5*time.Second)
@@ -125,18 +122,25 @@ func TestCreateTimestampsRoundTrip(t *testing.T) {
 }
 
 func TestAtomicityAndNestedTransaction(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	historyRepo := history.NewPostgresqlRepository(pool, 5*time.Second)
 	tx := postgres.NewTxManager(pool, 5*time.Second)
 	ctx := context.Background()
+
 	tests := []struct {
 		name   string
 		panics bool
 	}{
-		{name: "rollback after history error"},
-		{name: "rollback after panic", panics: true},
+		{
+			name: "rollback after history error",
+		},
+		{
+			name:   "rollback after panic",
+			panics: true,
+		},
 	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			value := newTrip()
@@ -188,7 +192,7 @@ func TestAtomicityAndNestedTransaction(t *testing.T) {
 }
 
 func TestConcurrentCreateAndFinish(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	historyRepo := history.NewPostgresqlRepository(pool, 5*time.Second)
 	tx := postgres.NewTxManager(pool, 5*time.Second)
@@ -318,19 +322,19 @@ func (r *queryRecorder) statements() []string {
 
 type completionRecorder struct{ tripID uuid.UUID }
 
-func (r *completionRecorder) Completed(_ context.Context, id uuid.UUID) {
-	r.tripID = id
+func (r *completionRecorder) Completed(_ context.Context, value domaintrip.Trip) {
+	r.tripID = value.TripID
 }
 
 type completionCounter struct{ count atomic.Int32 }
 
-func (r *completionCounter) Completed(context.Context, uuid.UUID) {
+func (r *completionCounter) Completed(context.Context, domaintrip.Trip) {
 	r.count.Add(1)
 }
 
 func TestFinishLocksAndSavesTrip(t *testing.T) {
 	queries := &queryRecorder{}
-	pool := database(t, queries)
+	pool := database(t, testconfig.DatabaseURL(t), queries)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	historyRepo := history.NewPostgresqlRepository(pool, 5*time.Second)
 	tx := postgres.NewTxManager(pool, 5*time.Second)
@@ -373,7 +377,7 @@ func TestFinishLocksAndSavesTrip(t *testing.T) {
 }
 
 func TestFinishRollbackAndConflicts(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	historyRepo := history.NewPostgresqlRepository(pool, 5*time.Second)
 	tx := postgres.NewTxManager(pool, 5*time.Second)

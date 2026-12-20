@@ -15,6 +15,7 @@ import (
 
 func TestOperation(t *testing.T) {
 	failure := errors.New("dependency failed")
+
 	tests := []struct {
 		name       string
 		completed  bool
@@ -25,15 +26,46 @@ func TestOperation(t *testing.T) {
 		commitErr  error
 		wantErr    error
 	}{
-		{name: "trip finished"},
-		{name: "load fails", loadErr: failure, wantErr: failure},
-		{name: "save fails", saveErr: failure, wantErr: failure},
-		{name: "history fails", historyErr: failure, wantErr: failure},
-		{name: "begin fails", beginErr: failure, wantErr: failure},
-		{name: "commit fails", commitErr: failure, wantErr: failure},
-		{name: "trip already completed", completed: true, wantErr: trip.ErrTripCompleted},
-		{name: "trip not found", loadErr: trip.ErrTripNotFound, wantErr: trip.ErrTripNotFound},
+		{
+			name: "trip finished",
+		},
+		{
+			name:    "load fails",
+			loadErr: failure,
+			wantErr: failure,
+		},
+		{
+			name:    "save fails",
+			saveErr: failure,
+			wantErr: failure,
+		},
+		{
+			name:       "history fails",
+			historyErr: failure,
+			wantErr:    failure,
+		},
+		{
+			name:     "begin fails",
+			beginErr: failure,
+			wantErr:  failure,
+		},
+		{
+			name:      "commit fails",
+			commitErr: failure,
+			wantErr:   failure,
+		},
+		{
+			name:      "trip already completed",
+			completed: true,
+			wantErr:   trip.ErrTripCompleted,
+		},
+		{
+			name:    "trip not found",
+			loadErr: trip.ErrTripNotFound,
+			wantErr: trip.ErrTripNotFound,
+		},
 	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
@@ -93,7 +125,10 @@ func TestOperation(t *testing.T) {
 				}
 			}
 			if tc.wantErr == nil {
-				observer.EXPECT().Completed(t.Context(), id).Do(func(context.Context, uuid.UUID) {
+				observer.EXPECT().Completed(t.Context(), gomock.Any()).Do(func(_ context.Context, completed trip.Trip) {
+					if completed != saved {
+						t.Fatal("wrong completed trip")
+					}
 					if !committed {
 						t.Fatal("completion event emitted before commit")
 					}
