@@ -2,42 +2,85 @@ package get_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
 
-	trip "github.com/makkssik/template/internal/domain/trip"
+	"github.com/makkssik/template/internal/domain/trip"
 	"github.com/makkssik/template/internal/usecase/trip/get"
 )
 
-func TestGetTrip(t *testing.T) {
+func TestUsecase_GetTrip(t *testing.T) {
+	tripID := uuid.MustParse("00000000-0000-4000-8000-000000000001")
+	expectedTrip := &trip.Trip{TripID: tripID, Status: trip.StatusActive}
+
 	tests := []struct {
 		name    string
-		repoErr error
+		setup   func(ctrl *gomock.Controller) *get.Usecase
+		in      uuid.UUID
+		want    *trip.Trip
+		wantErr assert.ErrorAssertionFunc
 	}{
-		{name: "trip found"},
-		{name: "trip not found", repoErr: trip.ErrTripNotFound},
-		{name: "repository fails", repoErr: errors.New("database failed")},
+		{
+			name: "успех, поездка найдена",
+			setup: func(ctrl *gomock.Controller) *get.Usecase {
+				repo := NewMocktripRepository(ctrl)
+				repo.EXPECT().
+					GetTripByID(gomock.Any(), tripID).
+					Return(expectedTrip, nil)
+
+				return get.New(repo)
+			},
+			in:      tripID,
+			want:    expectedTrip,
+			wantErr: assert.NoError,
+		},
+		{
+			name: "ошибка, поездка не найдена",
+			setup: func(ctrl *gomock.Controller) *get.Usecase {
+				repo := NewMocktripRepository(ctrl)
+				repo.EXPECT().
+					GetTripByID(gomock.Any(), tripID).
+					Return(nil, trip.ErrTripNotFound)
+
+				return get.New(repo)
+			},
+			in:   tripID,
+			want: nil,
+			wantErr: func(t assert.TestingT, err error, msgAndArgs ...any) bool {
+				return assert.ErrorIs(t, err, trip.ErrTripNotFound, msgAndArgs...)
+			},
+		},
+		{
+			name: "ошибка репозитория",
+			setup: func(ctrl *gomock.Controller) *get.Usecase {
+				repo := NewMocktripRepository(ctrl)
+				repo.EXPECT().
+					GetTripByID(gomock.Any(), tripID).
+					Return(nil, assert.AnError)
+
+				return get.New(repo)
+			},
+			in:   tripID,
+			want: nil,
+			wantErr: func(t assert.TestingT, err error, msgAndArgs ...any) bool {
+				return assert.ErrorIs(t, err, assert.AnError, msgAndArgs...)
+			},
+		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			repo := NewMocktripRepository(ctrl)
-			id := uuid.New()
-			want := &trip.Trip{TripID: id}
-			repo.EXPECT().GetTripByID(gomock.Any(), id).Return(want, tc.repoErr)
-			got, err := get.New(repo).GetTrip(context.Background(), id)
-			if !errors.Is(err, tc.repoErr) {
-				t.Fatalf("error: %v", err)
-			}
-			if tc.repoErr == nil && got != want {
-				t.Fatal("wrong trip")
-			}
-			if tc.repoErr != nil && got != nil {
-				t.Fatal("trip returned on failure")
-			}
+			ctx := context.Background()
+
+			uc := tt.setup(ctrl)
+			got, err := uc.GetTrip(ctx, tt.in)
+
+			tt.wantErr(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

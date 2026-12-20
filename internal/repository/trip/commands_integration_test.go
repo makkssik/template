@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +26,7 @@ import (
 	"github.com/makkssik/template/internal/infra/telemetry"
 	"github.com/makkssik/template/internal/repository/history"
 	"github.com/makkssik/template/internal/repository/trip"
+	"github.com/makkssik/template/internal/testconfig"
 	"github.com/makkssik/template/internal/usecase/trip/create"
 )
 
@@ -35,7 +35,7 @@ type createdCounter struct{ count atomic.Int32 }
 func (c *createdCounter) Created(context.Context, uuid.UUID) { c.count.Add(1) }
 
 func TestCommandIdempotency(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, time.Second*5)
 	events := &createdCounter{}
 	app := create.Commands{Trips: create.New(repo, history.NewPostgresqlRepository(pool, 5*time.Second), postgres.NewTxManager(pool, 5*time.Second), events), Inbox: repo}
@@ -66,21 +66,17 @@ func TestCommandIdempotency(t *testing.T) {
 }
 
 func TestBrokerCommands(t *testing.T) {
+	cfg := testconfig.LoadCommands(t)
 	recorder := tracetest.NewSpanRecorder()
-	provider := commandTracer(t, recorder)
+	provider := commandTracer(t, recorder, cfg)
 	dbTracer, err := telemetry.NewDatabaseTracer(provider, noop.NewMeterProvider())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := database(t, dbTracer)
-	addresses := os.Getenv("BROKER_BROKERS")
-	if addresses == "" {
-		t.Fatal("BROKER_BROKERS required")
-	}
-	brokers := strings.Split(addresses, ",")
+	pool := database(t, cfg.DatabaseURL, dbTracer)
 	group := "lab4-test-" + uuid.NewString()
 	topic, dlq := group+".commands", group+".dlq"
-	client, err := kafka.NewClient(brokers, 5*time.Second)
+	client, err := kafka.NewClient(cfg.Brokers, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +150,7 @@ func TestBrokerCommands(t *testing.T) {
 	if tripID == uuid.Nil || saved.count.Load() != 1 {
 		t.Fatalf("unexpected creation count %d", saved.count.Load())
 	}
-	reader, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{dlq: {0: kgo.NewOffset().AtStart()}}))
+	reader, err := kgo.NewClient(kgo.SeedBrokers(cfg.Brokers...), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{dlq: {0: kgo.NewOffset().AtStart()}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,10 +242,10 @@ func assertCommandTrace(t *testing.T, spans []sdktrace.ReadOnlySpan, topic strin
 	t.Fatal("no publish -> consume -> INSERT trips in a single trace")
 }
 
-func commandTracer(t *testing.T, recorder *tracetest.SpanRecorder) *sdktrace.TracerProvider {
+func commandTracer(t *testing.T, recorder *tracetest.SpanRecorder, cfg testconfig.CommandConfig) *sdktrace.TracerProvider {
 	t.Helper()
-	if os.Getenv("TRIPGO_DEMO_TRACE") == "1" {
-		signals, err := telemetry.New(t.Context(), os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL"), "trip-service-lab4-demo", slog.New(slog.DiscardHandler))
+	if cfg.DemoTrace {
+		signals, err := telemetry.New(t.Context(), cfg.OTELProtocol, "trip-service-lab4-demo", slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -41,7 +41,11 @@ func (p *pushStub) SendPush(ctx context.Context, r *pb.SendPushRequest) (*pb.Sen
 
 func TestGRPCPositionRequest(t *testing.T) {
 	server := grpc.NewServer()
-	stub := &pushStub{parents: make(chan trace.SpanContext, 8), requests: make(chan *pb.SendPushRequest, 8), responses: make(chan codes.Code, 1)}
+	stub := &pushStub{
+		parents:   make(chan trace.SpanContext, 8),
+		requests:  make(chan *pb.SendPushRequest, 8),
+		responses: make(chan codes.Code, 1),
+	}
 	pb.RegisterPushServiceServer(server, stub)
 	var lc net.ListenConfig
 	listener, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
@@ -64,22 +68,37 @@ func TestGRPCPositionRequest(t *testing.T) {
 	defer gw.Close()
 	driver, tripID := uuid.New(), uuid.New()
 	ids := map[string]bool{}
-	for _, want := range []codes.Code{codes.OK, codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded} {
+
+	for _, want := range []codes.Code{
+		codes.OK,
+		codes.Unavailable,
+		codes.ResourceExhausted,
+		codes.DeadlineExceeded,
+	} {
 		stub.responses <- want
 		err := gw.RequestPosition(ctx, driver, tripID)
 		if status.Code(err) != want {
 			t.Fatalf("expected %v, got %v", want, err)
 		}
+
 		sc := <-stub.parents
-		if !sc.IsRemote() || sc.TraceID() != parent.SpanContext().TraceID() || sc.SpanID() == parent.SpanContext().SpanID() {
+		if !sc.IsRemote() ||
+			sc.TraceID() != parent.SpanContext().TraceID() ||
+			sc.SpanID() == parent.SpanContext().SpanID() {
 			t.Fatalf("unexpected push trace context %v", sc)
 		}
+
 		r := <-stub.requests
-		if _, err := uuid.Parse(r.RequestId); err != nil || ids[r.RequestId] || r.RecipientId != driver.String() || r.Data["trip_id"] != tripID.String() || r.Kind != pb.PushKind_PUSH_KIND_REQUEST_POSITION {
+		if _, err := uuid.Parse(r.RequestId); err != nil ||
+			ids[r.RequestId] ||
+			r.RecipientId != driver.String() ||
+			r.Data["trip_id"] != tripID.String() ||
+			r.Kind != pb.PushKind_PUSH_KIND_REQUEST_POSITION {
 			t.Fatalf("unexpected request %v", r)
 		}
 		ids[r.RequestId] = true
 	}
+
 	gw.timeout = 25 * time.Millisecond
 	if err := gw.RequestPosition(t.Context(), driver, tripID); status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("timeout: %v", err)

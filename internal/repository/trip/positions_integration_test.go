@@ -21,6 +21,7 @@ import (
 	"github.com/makkssik/template/internal/infra/postgres"
 	positionrepo "github.com/makkssik/template/internal/repository/position"
 	"github.com/makkssik/template/internal/repository/trip"
+	"github.com/makkssik/template/internal/testconfig"
 	positioncreate "github.com/makkssik/template/internal/usecase/position/create"
 )
 
@@ -46,7 +47,7 @@ func positionService(pool *pgxpool.Pool, o *positionObserver) *positioncreate.Us
 }
 
 func TestPositionAtomicityOrderingAndLateArrival(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	trips := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	points := positionrepo.NewPostgresqlRepository(pool, 5*time.Second)
 	o := &positionObserver{}
@@ -116,7 +117,7 @@ func TestPositionAtomicityOrderingAndLateArrival(t *testing.T) {
 }
 
 func TestStaleCursorAndRecheck(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	cutoff := now.Add(-time.Minute)
@@ -198,7 +199,7 @@ func TestStaleCursorAndRecheck(t *testing.T) {
 }
 
 func TestPositionAndFinishConcurrency(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	tx := postgres.NewTxManager(pool, 5*time.Second)
 	service := positionService(pool, &positionObserver{})
@@ -242,7 +243,7 @@ func TestPositionAndFinishConcurrency(t *testing.T) {
 }
 
 func TestConcurrentPositionsKeepNewestTimestamp(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	repo := trip.NewPostgresqlRepository(pool, 5*time.Second)
 	service := positionService(pool, &positionObserver{})
 	value := newTrip()
@@ -282,7 +283,7 @@ func TestConcurrentPositionsKeepNewestTimestamp(t *testing.T) {
 }
 
 func TestStaleIndexPlan(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	_, err := pool.Exec(t.Context(), `INSERT INTO trips (id,user_id,driver_id,start_latitude,start_longitude,end_latitude,end_longitude,price,status,started_at)
  SELECT gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),0,0,0,0,0,'active',now() - CASE WHEN i<=300 THEN interval '1 hour' ELSE interval '1 second' END
  FROM generate_series(1,10000) i`)
@@ -323,7 +324,7 @@ func TestStaleIndexPlan(t *testing.T) {
 }
 
 func TestPositionMigrationsDownAndUp(t *testing.T) {
-	pool := database(t, nil)
+	pool := database(t, testconfig.DatabaseURL(t), nil)
 	for _, name := range []string{"00004_stale_trips_index.sql", "00003_create_trip_positions.sql"} {
 		contents, err := os.ReadFile(filepath.Join("../../../migrations", name))
 		if err != nil {

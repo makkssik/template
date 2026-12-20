@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +15,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/metric/noop"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/makkssik/template/internal/testconfig"
 )
 
 type blockedPartition struct {
@@ -48,7 +48,7 @@ func (h *blockedPartition) Handle(ctx context.Context, r *kgo.Record) error {
 func TestIndependentPartitions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	brokers := strings.Split(os.Getenv("BROKER_BROKERS"), ",")
+	brokers := testconfig.Brokers(t)
 	writer, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.RecordPartitioner(kgo.ManualPartitioner()))
 	if err != nil {
 		t.Fatal(err)

@@ -9,7 +9,15 @@ import (
 	tc "github.com/makkssik/template/internal/usecase/trip/create"
 )
 
-func Handle(ctx context.Context, r *pb.CreateTripRequest, run func(context.Context, tc.Input) (*domain.Trip, error)) (*pb.Trip, error) {
+type Handler struct {
+	usecase tripUsecase
+}
+
+func New(uc tripUsecase) *Handler {
+	return &Handler{usecase: uc}
+}
+
+func (h *Handler) Handle(ctx context.Context, r *pb.CreateTripRequest) (*pb.Trip, error) {
 	user, err := convert.ID(r.GetUserId(), "user_id")
 	if err != nil {
 		return nil, err
@@ -24,7 +32,13 @@ func Handle(ctx context.Context, r *pb.CreateTripRequest, run func(context.Conte
 	if r.Price == nil {
 		return nil, &domain.ValidationError{Field: "price", Detail: "required"}
 	}
-	t, err := run(ctx, tc.Input{UserID: user, DriverID: driver, StartPoint: convert.Coordinates(r.StartPoint), EndPoint: convert.Coordinates(r.EndPoint), Price: r.GetPrice()})
+	t, err := h.usecase.CreateTrip(ctx, tc.Input{
+		UserID:     user,
+		DriverID:   driver,
+		StartPoint: convert.Coordinates(r.StartPoint),
+		EndPoint:   convert.Coordinates(r.EndPoint),
+		Price:      r.GetPrice(),
+	})
 	if err != nil {
 		return nil, err
 	}

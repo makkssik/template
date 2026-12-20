@@ -105,8 +105,10 @@ func TestInvalidCommandsGoToDLQ(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	otherDriver := commandRecord(uuid.New(), uuid.New(), uuid.New())
 	otherDriver.Key = []byte(uuid.NewString())
+
 	writer.EXPECT().Write(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, dlq *kgo.Record) error {
 		if dlq.Topic != "dlq" || string(dlq.Key) != string(otherDriver.Key) {
 			t.Fatalf("mismatched driver key: %+v", dlq)
@@ -116,14 +118,39 @@ func TestInvalidCommandsGoToDLQ(t *testing.T) {
 	if err := h.Handle(t.Context(), otherDriver); err != nil {
 		t.Fatal(err)
 	}
-	bad := &kgo.Record{Topic: commandTopic, Partition: 2, Offset: 10, Value: []byte("{"), Key: []byte("original"), Headers: []kgo.RecordHeader{{Key: "custom", Value: []byte("keep")}}}
-	for _, failure := range []error{errors.New("broker unavailable"), nil} {
+
+	bad := &kgo.Record{
+		Topic:     commandTopic,
+		Partition: 2,
+		Offset:    10,
+		Value:     []byte("{"),
+		Key:       []byte("original"),
+		Headers: []kgo.RecordHeader{
+			{
+				Key:   "custom",
+				Value: []byte("keep"),
+			},
+		},
+	}
+
+	for _, failure := range []error{
+		errors.New("broker unavailable"),
+		nil,
+	} {
 		writer.EXPECT().Write(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r *kgo.Record) error {
 			headers := map[string]string{}
 			for _, h := range r.Headers {
 				headers[h.Key] = string(h.Value)
 			}
-			if r.Topic != "dlq" || string(r.Value) != "{" || string(r.Key) != "original" || headers["custom"] != "keep" || headers["dlq.original_topic"] != commandTopic || headers["dlq.original_partition"] != "2" || headers["dlq.original_offset"] != "10" || headers["dlq.reason"] == "" || headers["dlq.error"] == "" {
+			if r.Topic != "dlq" ||
+				string(r.Value) != "{" ||
+				string(r.Key) != "original" ||
+				headers["custom"] != "keep" ||
+				headers["dlq.original_topic"] != commandTopic ||
+				headers["dlq.original_partition"] != "2" ||
+				headers["dlq.original_offset"] != "10" ||
+				headers["dlq.reason"] == "" ||
+				headers["dlq.error"] == "" {
 				t.Fatalf("bad DLQ record: %+v", r)
 			}
 			if _, err := time.Parse(time.RFC3339Nano, headers["dlq.occurred_at"]); err != nil {

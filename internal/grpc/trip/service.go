@@ -15,35 +15,53 @@ import (
 
 type Service struct {
 	pb.UnimplementedTripServiceServer
-	create       creator
-	get          getter
-	finish       finisher
-	add          positionCreator
-	list         positionLister
+	create       *create.Handler
+	get          *get.Handler
+	finish       *finish.Handler
+	add          *addposition.Handler
+	list         *listpositions.Handler
+	watchGetter  getter
 	hub          *positions.Hub
 	drainTimeout time.Duration
 }
 
-func New(create creator, get getter, finish finisher, add positionCreator, list positionLister, hub *positions.Hub, drain time.Duration) *Service {
-	return &Service{create: create, get: get, finish: finish, add: add, list: list, hub: hub, drainTimeout: drain}
+func New(
+	createTrip creator,
+	getTrip getter,
+	finishTrip finisher,
+	addPosition positionCreator,
+	listPositions positionLister,
+	hub *positions.Hub,
+	drain time.Duration,
+) *Service {
+	return &Service{
+		create:       create.New(createTrip),
+		get:          get.New(getTrip),
+		finish:       finish.New(finishTrip),
+		add:          addposition.New(addPosition),
+		list:         listpositions.New(listPositions),
+		watchGetter:  getTrip,
+		hub:          hub,
+		drainTimeout: drain,
+	}
 }
 
 func (s *Service) CreateTrip(ctx context.Context, r *pb.CreateTripRequest) (*pb.Trip, error) {
-	return create.Handle(ctx, r, s.create.CreateTrip)
+	return s.create.Handle(ctx, r)
 }
 
 func (s *Service) GetTrip(ctx context.Context, r *pb.GetTripRequest) (*pb.Trip, error) {
-	return get.Handle(ctx, r, s.get.GetTrip)
+	return s.get.Handle(ctx, r)
 }
 
 func (s *Service) FinishTrip(ctx context.Context, r *pb.FinishTripRequest) (*pb.Trip, error) {
-	return finish.Handle(ctx, r, s.finish.FinishTrip)
+	return s.finish.Handle(ctx, r)
 }
 
 func (s *Service) AddPosition(ctx context.Context, r *pb.AddPositionRequest) (*pb.Position, error) {
-	return addposition.Handle(ctx, r, s.add.CreatePosition)
+	return s.add.Handle(ctx, r)
 }
 
 func (s *Service) ListPositions(ctx context.Context, r *pb.ListPositionsRequest) (*pb.ListPositionsResponse, error) {
-	return listpositions.Handle(ctx, r, s.list.List)
+	return s.list.Handle(ctx, r)
 }

@@ -19,7 +19,7 @@ func (s *Service) WatchTripPositions(req *pb.WatchTripPositionsRequest, stream p
 	}
 	sub, unsubscribe := s.hub.Subscribe(id)
 	defer unsubscribe()
-	t, err := s.get.GetTrip(stream.Context(), id)
+	t, err := s.watchGetter.GetTrip(stream.Context(), id)
 	if err != nil {
 		return err
 	}
