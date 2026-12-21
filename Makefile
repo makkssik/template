@@ -12,7 +12,7 @@ test:
 	go tool cover -func="$$coverage" | tail -1
 
 test-integration:
-	@set -a; . ./.env && TEST_DATABASE_URL="$${TEST_DATABASE_URL:-$$DATABASE_URL}" go test -race -count=2 -tags=integration ./internal/repository/...
+	@set -a; . ./.env && TEST_DATABASE_URL="$${TEST_DATABASE_URL:-$$DATABASE_URL}" go test -race -count=2 -tags=integration ./internal/repository/... ./internal/infra/kafka/...
 
 lint: $(GOLANGCI_LINT)
 	"$(GOLANGCI_LINT)" run ./...
@@ -52,6 +52,8 @@ migrate-status:
 
 generate:
 	mkdir -p internal/generated
+	go build -o bin/proto/ google.golang.org/protobuf/cmd/protoc-gen-go google.golang.org/grpc/cmd/protoc-gen-go-grpc
+	PATH="$(CURDIR)/bin/proto:$$PATH" protoc -I contracts/proto --go_out=paths=source_relative:internal/generated --go-grpc_out=paths=source_relative:internal/generated trip/v1/trip_service.proto push/v1/push.proto
 	go tool oapi-codegen -generate types,chi-server -include-operation-ids createTrip,getTrip,finishTrip,createTripPosition,listTripPositions,health,ready -package api -o internal/generated/api.gen.go contracts/openapi/trip-service.openapi.yaml
 	mkdir -p internal/generated/push
 	go tool oapi-codegen -generate types -package push -o internal/generated/push/api.gen.go contracts/openapi/push-service.openapi.yaml

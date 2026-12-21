@@ -16,6 +16,7 @@ import (
 
 func TestCreatePosition(t *testing.T) {
 	failure := errors.New("dependency failed")
+
 	tests := []struct {
 		name        string
 		invalidTime bool
@@ -26,14 +27,40 @@ func TestCreatePosition(t *testing.T) {
 		commitErr   error
 		wantErr     error
 	}{
-		{name: "position saved"},
-		{name: "missing recorded time", invalidTime: true},
-		{name: "trip not found", loadErr: trip.ErrTripNotFound, wantErr: trip.ErrTripNotFound},
-		{name: "trip already completed", completed: true, wantErr: trip.ErrTripCompleted},
-		{name: "save fails", saveErr: failure, wantErr: failure},
-		{name: "update fails", updateErr: failure, wantErr: failure},
-		{name: "commit fails", commitErr: failure, wantErr: failure},
+		{
+			name: "position saved",
+		},
+		{
+			name:        "missing recorded time",
+			invalidTime: true,
+		},
+		{
+			name:    "trip not found",
+			loadErr: trip.ErrTripNotFound,
+			wantErr: trip.ErrTripNotFound,
+		},
+		{
+			name:      "trip already completed",
+			completed: true,
+			wantErr:   trip.ErrTripCompleted,
+		},
+		{
+			name:    "save fails",
+			saveErr: failure,
+			wantErr: failure,
+		},
+		{
+			name:      "update fails",
+			updateErr: failure,
+			wantErr:   failure,
+		},
+		{
+			name:      "commit fails",
+			commitErr: failure,
+			wantErr:   failure,
+		},
 	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
@@ -86,7 +113,10 @@ func TestCreatePosition(t *testing.T) {
 						t.Fatal("canceled before commit")
 					}
 				})
-				events.EXPECT().Saved(gomock.Any(), input.TripID).Do(func(context.Context, uuid.UUID) {
+				events.EXPECT().Saved(gomock.Any(), gomock.Any()).Do(func(_ context.Context, point position.Position) {
+					if point.TripID != input.TripID || point.ID != 42 {
+						t.Fatal("wrong saved position")
+					}
 					if !committed {
 						t.Fatal("event before commit")
 					}

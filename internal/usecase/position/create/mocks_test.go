@@ -211,7 +211,7 @@ func (m *Mockevents) EXPECT() *MockeventsMockRecorder {
 }
 
 // Saved mocks base method.
-func (m *Mockevents) Saved(arg0 context.Context, arg1 uuid.UUID) {
+func (m *Mockevents) Saved(arg0 context.Context, arg1 position.Position) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "Saved", arg0, arg1)
 }
