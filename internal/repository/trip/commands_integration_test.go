@@ -20,9 +20,11 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/makkssik/template/internal/config"
 	"github.com/makkssik/template/internal/consumer/tripcommands"
 	"github.com/makkssik/template/internal/infra/kafka"
 	"github.com/makkssik/template/internal/infra/postgres"
+	"github.com/makkssik/template/internal/infra/retry"
 	"github.com/makkssik/template/internal/infra/telemetry"
 	"github.com/makkssik/template/internal/repository/history"
 	"github.com/makkssik/template/internal/repository/trip"
@@ -103,7 +105,11 @@ func TestBrokerCommands(t *testing.T) {
 	}()
 	logger := slog.New(slog.DiscardHandler)
 	meter := noop.NewMeterProvider().Meter("test")
-	writer, err := kafka.NewProducer(client, group+".events", 5*time.Second, meter, logger, provider.Tracer("test"))
+	policy, err := retry.New(config.Retry{MaxAttempts: 1}, meter, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := kafka.NewProducer(client, group+".events", 5*time.Second, meter, logger, provider.Tracer("test"), policy)
 	if err != nil {
 		t.Fatal(err)
 	}

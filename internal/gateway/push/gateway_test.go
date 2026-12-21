@@ -46,6 +46,7 @@ func TestPushContractAndStatus(t *testing.T) {
 					t.Error("missing traceparent")
 				}
 				w.Header().Set("Location", "/redirect")
+				w.Header().Set("Retry-After", "7")
 				w.WriteHeader(status)
 			}))
 			defer server.Close()
@@ -76,6 +77,10 @@ func TestPushContractAndStatus(t *testing.T) {
 				var response *StatusError
 				if !errors.As(err, &response) || response.Status != status {
 					t.Fatalf("wrong status error %v", err)
+				}
+				delay, ok := response.RetryAfter()
+				if ok != (status == http.StatusTooManyRequests) || ok && delay != 7*time.Second {
+					t.Fatalf("unexpected Retry-After: %v, %v", delay, ok)
 				}
 			}
 			if requests != 1 {

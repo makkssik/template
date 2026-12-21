@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
@@ -26,8 +27,10 @@ import (
 	createhandler "github.com/makkssik/template/internal/http/trip/create"
 	finishhandler "github.com/makkssik/template/internal/http/trip/finish"
 	gethandler "github.com/makkssik/template/internal/http/trip/get"
+	"github.com/makkssik/template/internal/infra/cache"
 	"github.com/makkssik/template/internal/infra/kafka"
 	"github.com/makkssik/template/internal/infra/postgres"
+	"github.com/makkssik/template/internal/infra/retry"
 	"github.com/makkssik/template/internal/infra/telemetry"
 	"github.com/makkssik/template/internal/repository/history"
 	"github.com/makkssik/template/internal/repository/trip"
@@ -41,6 +44,8 @@ import (
 )
 
 type Application struct {
+	Trips        *cache.Cache
+	Producer     *kafka.Producer
 	Positions    *positions.Worker
 	Streams      *streams.Hub
 	Push         pushGateway
@@ -124,8 +129,16 @@ func New(ctx context.Context, cfg config.Config) (app *Application, err error) {
 		return nil, err
 	}
 
-	createTrip := create.New(trips, historyRepo, tx, events)
-	getTrip := get.New(trips)
+	cached, err := cache.New(trips, cfg.Cache, tripMeter)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := retry.New(cfg.Retry, signals.Meter.Meter("trip-service/retry"), logger)
+	if err != nil {
+		return nil, err
+	}
+	createTrip := create.New(trips, historyRepo, tx, creationEvents{events, cached})
+	getTrip := get.New(cached)
 	broker, err := kafka.NewClient(cfg.Brokers, cfg.BrokerTimeout)
 	if err != nil {
 		return nil, err
@@ -136,7 +149,7 @@ func New(ctx context.Context, cfg config.Config) (app *Application, err error) {
 		}
 	}()
 	messaging := signals.Meter.Meter("trip-service/kafka")
-	producer, err := kafka.NewProducer(broker, cfg.EventsTopic, cfg.BrokerTimeout, messaging, logger, signals.Tracer.Tracer("trip-service/kafka"))
+	producer, err := kafka.NewProducer(broker, cfg.EventsTopic, cfg.BrokerTimeout, messaging, logger, signals.Tracer.Tracer("trip-service/kafka"), policy)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +167,6 @@ func New(ctx context.Context, cfg config.Config) (app *Application, err error) {
 			consumer.Close()
 		}
 	}()
-	finishTrip := finish.New(trips, historyRepo, tx, completionEvents{events, producer, hub})
 	checkupService := checkup.NewService(checkup.ServiceCfg{
 		Database:     pool,
 		QueryTimeout: cfg.DatabaseQueryTimeout,
@@ -165,10 +177,17 @@ func New(ctx context.Context, cfg config.Config) (app *Application, err error) {
 
 	healthHandler := healthhandler.New(logger)
 	readyHandler := readyhandler.New(checkupService, logger)
-	positionComponents, err := buildPositions(cfg, pool, signals, logger, hub)
+	positionComponents, err := buildPositions(cfg, pool, signals, logger, hub, cached, policy)
 	if err != nil {
 		return nil, err
 	}
+	finishTrip := finish.New(trips, historyRepo, tx, completionEvents{
+		metrics:  events,
+		producer: producer,
+		hub:      hub,
+		cache:    cached,
+		worker:   positionComponents.worker,
+	})
 	updates := route.New(positionComponents.add, finishTrip)
 	service := triprpc.New(createTrip, getTrip, updates, updates, positionComponents.list, hub, cfg.ShutdownTimeout)
 	grpcServer, err := rpc.New(ctx, service, logger, signals.Meter.Meter("trip-service/grpc"), signals.Tracer.Tracer("trip-service/grpc"))
@@ -186,7 +205,9 @@ func New(ctx context.Context, cfg config.Config) (app *Application, err error) {
 		PositionList:   listhandler.New(positionComponents.list, logger),
 	})
 	return &Application{
-		Streams: hub, GRPC: grpcServer, GRPCListener: listener, Kafka: broker, Consumer: consumer,
+		Trips:    cached,
+		Producer: producer,
+		Streams:  hub, GRPC: grpcServer, GRPCListener: listener, Kafka: broker, Consumer: consumer,
 		Positions: positionComponents.worker,
 		Push:      positionComponents.push,
 		Pool:      pool,
@@ -202,13 +223,32 @@ func shutdownTelemetry(ctx context.Context, cfg config.Config, signals *telemetr
 	return signals.Shutdown(ctx)
 }
 
+type creationEvents struct {
+	metrics *telemetry.TripEvents
+	cache   *cache.Cache
+}
+
+func (e creationEvents) Created(ctx context.Context, id uuid.UUID) {
+	e.cache.Invalidate(id)
+	e.metrics.Created(ctx, id)
+}
+
+//go:generate go tool mockgen -source container.go -destination canceler_mock_test.go -package container
+type positionCanceler interface {
+	Cancel(context.Context, uuid.UUID)
+}
+
 type completionEvents struct {
+	worker   positionCanceler
 	metrics  *telemetry.TripEvents
 	producer *kafka.Producer
 	hub      *streams.Hub
+	cache    *cache.Cache
 }
 
 func (e completionEvents) Completed(ctx context.Context, t domain.Trip) {
+	e.cache.Invalidate(t.TripID)
+	e.worker.Cancel(ctx, t.TripID)
 	e.hub.Finish(t.TripID)
 	e.metrics.Completed(ctx, t.TripID)
 	e.producer.Completed(ctx, t)

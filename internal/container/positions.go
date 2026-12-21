@@ -3,6 +3,7 @@ package container
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,7 +12,9 @@ import (
 	"github.com/makkssik/template/internal/config"
 	domainposition "github.com/makkssik/template/internal/domain/position"
 	"github.com/makkssik/template/internal/gateway/push"
+	"github.com/makkssik/template/internal/infra/cache"
 	"github.com/makkssik/template/internal/infra/postgres"
+	"github.com/makkssik/template/internal/infra/retry"
 	"github.com/makkssik/template/internal/infra/telemetry"
 	"github.com/makkssik/template/internal/repository/position"
 	"github.com/makkssik/template/internal/repository/trip"
@@ -32,7 +35,7 @@ type positionComponents struct {
 	push   pushGateway
 }
 
-func buildPositions(cfg config.Config, pool *pgxpool.Pool, signals *telemetry.Telemetry, logger *slog.Logger, hub *streams.Hub) (positionComponents, error) {
+func buildPositions(cfg config.Config, pool *pgxpool.Pool, signals *telemetry.Telemetry, logger *slog.Logger, hub *streams.Hub, cached *cache.Cache, policy *retry.Policy) (positionComponents, error) {
 	meter := signals.Meter.Meter("trip-service/positions")
 	metrics, err := positions.NewMetrics(meter)
 	if err != nil {
@@ -42,8 +45,13 @@ func buildPositions(cfg config.Config, pool *pgxpool.Pool, signals *telemetry.Te
 	if err != nil {
 		return positionComponents{}, err
 	}
-	gateway, err := buildPush(cfg, signals)
+	transport, err := buildPush(cfg, signals)
 	if err != nil {
+		return positionComponents{}, err
+	}
+	gateway, err := push.Protect(transport, cfg.PushGuard, policy, meter)
+	if err != nil {
+		transport.Close()
 		return positionComponents{}, err
 	}
 	trips := trip.NewPostgresqlRepository(pool, cfg.DatabaseQueryTimeout)
@@ -53,7 +61,7 @@ func buildPositions(cfg config.Config, pool *pgxpool.Pool, signals *telemetry.Te
 		gateway.Close()
 		return positionComponents{}, err
 	}
-	createPosition := create.New(trips, repo, postgres.NewTxManager(pool, cfg.DatabaseQueryTimeout), worker, positionEvents{events, hub})
+	createPosition := create.New(trips, repo, postgres.NewTxManager(pool, cfg.DatabaseQueryTimeout), worker, positionEvents{events, hub, cached})
 	return positionComponents{
 		add:    createPosition,
 		list:   list.New(trips, repo),
@@ -63,12 +71,14 @@ func buildPositions(cfg config.Config, pool *pgxpool.Pool, signals *telemetry.Te
 }
 
 func buildPush(cfg config.Config, signals *telemetry.Telemetry) (pushGateway, error) {
+	// Воркер задаёт общий дедлайн. Оставляем время для повтора при таймауте транспорта.
+	attemptTimeout := max(time.Nanosecond, cfg.PushRequestTimeout/time.Duration(cfg.Retry.MaxAttempts))
 	if cfg.PushTransport == "grpc" {
-		return push.NewGRPC(cfg.PushGRPCAddr, cfg.PushRequestTimeout, signals.Meter.Meter("trip-service/push"), signals.Tracer.Tracer("trip-service/push"))
+		return push.NewGRPC(cfg.PushGRPCAddr, attemptTimeout, signals.Meter.Meter("trip-service/push"), signals.Tracer.Tracer("trip-service/push"))
 	}
 	return push.New(push.Config{
 		URL:             cfg.PushHTTPURL,
-		RequestTimeout:  cfg.PushRequestTimeout,
+		RequestTimeout:  attemptTimeout,
 		KeepAlive:       cfg.PushKeepAlive,
 		IdleConnTimeout: cfg.PushIdleConnTimeout,
 	}, signals.Tracer)
@@ -77,9 +87,11 @@ func buildPush(cfg config.Config, signals *telemetry.Telemetry) (pushGateway, er
 type positionEvents struct {
 	metrics *telemetry.PositionEvents
 	hub     *streams.Hub
+	cache   *cache.Cache
 }
 
 func (e positionEvents) Saved(ctx context.Context, p domainposition.Position) {
+	e.cache.Invalidate(p.TripID)
 	e.hub.Publish(p)
 	e.metrics.Saved(ctx, p.TripID)
 }

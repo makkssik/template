@@ -9,8 +9,34 @@ import (
 
 func TestPositionConfiguration(t *testing.T) {
 	valid := config.Config{
-		StreamBuffer: 32,
-		GRPCAddr:     ":9091", PushTransport: "http", Brokers: []string{"localhost:9092"}, EventsTopic: "events", CommandsTopic: "commands", DLQTopic: "dlq", Group: "test", BrokerTimeout: time.Second,
+		Retry: config.Retry{
+			MaxAttempts: 3,
+			Initial:     time.Millisecond,
+			Max:         time.Second,
+			Multiplier:  2,
+			Jitter:      0.2,
+		},
+		PushGuard: config.PushGuard{
+			RPS:       10,
+			Burst:     5,
+			Failures:  3,
+			Cooldown:  time.Second,
+			Successes: 1,
+		},
+		Cache: config.Cache{
+			TTL:        time.Minute,
+			Shards:     4,
+			MaxEntries: 100,
+		},
+		StreamBuffer:            32,
+		GRPCAddr:                ":9091",
+		PushTransport:           "http",
+		Brokers:                 []string{"localhost:9092"},
+		EventsTopic:             "events",
+		CommandsTopic:           "commands",
+		DLQTopic:                "dlq",
+		Group:                   "test",
+		BrokerTimeout:           time.Second,
 		HTTPAddr:                "localhost:8080",
 		HTTPReadTimeout:         time.Second,
 		HTTPReadHeaderTimeout:   time.Second,
@@ -44,6 +70,48 @@ func TestPositionConfiguration(t *testing.T) {
 		name   string
 		change func(*config.Config)
 	}{
+		{
+			name: "нет попыток",
+			change: func(c *config.Config) {
+				c.Retry.MaxAttempts = 0
+			},
+		},
+		{
+			name: "потолок меньше начальной задержки",
+			change: func(c *config.Config) {
+				c.Retry.Max = time.Nanosecond
+			},
+		},
+		{
+			name: "нет jitter",
+			change: func(c *config.Config) {
+				c.Retry.Jitter = 0
+			},
+		},
+		{
+			name: "нет токенов",
+			change: func(c *config.Config) {
+				c.PushGuard.Burst = 0
+			},
+		},
+		{
+			name: "не задана пауза",
+			change: func(c *config.Config) {
+				c.PushGuard.Cooldown = 0
+			},
+		},
+		{
+			name: "ёмкость меньше числа шардов",
+			change: func(c *config.Config) {
+				c.Cache.MaxEntries = 1
+			},
+		},
+		{
+			name: "нулевой TTL",
+			change: func(c *config.Config) {
+				c.Cache.TTL = 0
+			},
+		},
 		{
 			name: "interval",
 			change: func(c *config.Config) {

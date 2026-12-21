@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -11,7 +12,33 @@ import (
 	"github.com/ilyakaznacheev/cleanenv"
 )
 
+type Retry struct {
+	MaxAttempts int           `env:"PUSH_RETRY_MAX_ATTEMPTS" env-default:"3" validate:"gt=0"`
+	Initial     time.Duration `env:"PUSH_BACKOFF_INITIAL" env-default:"100ms" validate:"gt=0"`
+	Max         time.Duration `env:"PUSH_BACKOFF_MAX" env-default:"2s" validate:"gtefield=Initial"`
+	Multiplier  float64       `env:"PUSH_BACKOFF_MULTIPLIER" env-default:"2" validate:"gt=1"`
+	Jitter      float64       `env:"PUSH_BACKOFF_JITTER" env-default:"0.2" validate:"gt=0,lte=1"`
+}
+
+type PushGuard struct {
+	RPS       int           `env:"PUSH_RATE_LIMIT_RPS" env-default:"20" validate:"gt=0"`
+	Burst     int           `env:"PUSH_RATE_LIMIT_BURST" env-default:"40" validate:"gt=0"`
+	Failures  int           `env:"PUSH_BREAKER_FAILURES" env-default:"5" validate:"gt=0"`
+	Cooldown  time.Duration `env:"PUSH_BREAKER_COOLDOWN" env-default:"5s" validate:"gt=0"`
+	Successes int           `env:"PUSH_BREAKER_SUCCESSES" env-default:"2" validate:"gt=0"`
+}
+
+type Cache struct {
+	TTL        time.Duration `env:"CACHE_TTL" env-default:"30s" validate:"gt=0"`
+	Shards     int           `env:"CACHE_SHARDS" env-default:"16" validate:"gt=0"`
+	MaxEntries int           `env:"CACHE_MAX_ENTRIES" env-default:"10000" validate:"gtefield=Shards"`
+}
+
 type Config struct {
+	Retry     Retry
+	PushGuard PushGuard
+	Cache     Cache
+
 	StreamBuffer  int           `env:"POSITION_STREAM_BUFFER" env-default:"32" validate:"gt=0"`
 	GRPCAddr      string        `env:"GRPC_ADDR" env-default:":9091" validate:"required"`
 	PushTransport string        `env:"PUSH_TRANSPORT" env-default:"grpc" validate:"oneof=http grpc"`
@@ -78,6 +105,9 @@ func (c Config) Validate() error {
 	}
 	c.DatabaseURL = strings.TrimSpace(c.DatabaseURL)
 	c.LogLevel = strings.ToLower(c.LogLevel)
+	if math.IsInf(c.Retry.Multiplier, 0) {
+		return fmt.Errorf("PUSH_BACKOFF_MULTIPLIER must be finite")
+	}
 	validate := validator.New(validator.WithRequiredStructEnabled())
 	return validate.Struct(c)
 }

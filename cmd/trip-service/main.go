@@ -42,9 +42,18 @@ func run(parent context.Context) error {
 
 	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(parent))
 	defer cancelWork()
+	cacheDone := make(chan struct{})
+	go func() {
+		defer close(cacheDone)
+		application.Logger.InfoContext(ctx, "trip cache cleanup started")
+		defer application.Logger.InfoContext(context.WithoutCancel(ctx), "trip cache cleanup stopped")
+		application.Trips.Run(ctx)
+	}()
 	consumerDone := make(chan struct{})
 	go func() {
 		defer close(consumerDone)
+		application.Logger.InfoContext(ctx, "Kafka consumer started")
+		defer application.Logger.InfoContext(context.WithoutCancel(ctx), "Kafka consumer stopped")
 		application.Consumer.Run(ctx, workCtx)
 	}()
 	go func() {
@@ -68,11 +77,15 @@ func run(parent context.Context) error {
 	defer cancel()
 
 	application.Streams.Close()
+	httpDone := make(chan struct{})
 	drained := make(chan struct{})
 	go func() {
 		application.GRPC.GracefulStop()
 		<-consumerDone
 		application.Consumer.Close()
+		<-httpDone
+		<-cacheDone
+		application.Producer.Wait()
 		close(drained)
 	}()
 
@@ -81,6 +94,7 @@ func run(parent context.Context) error {
 		shutdownErr = errors.Join(shutdownErr, server.Close())
 	}
 
+	close(httpDone)
 	select {
 	case <-drained:
 	case <-shutdownCtx.Done():

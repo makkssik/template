@@ -3,12 +3,15 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -16,9 +19,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/makkssik/template/internal/domain/trip"
+	"github.com/makkssik/template/internal/infra/retry"
 )
 
 type Producer struct {
+	pending   sync.WaitGroup
+	policy    *retry.Policy
 	client    sender
 	tracer    trace.Tracer
 	timeout   time.Duration
@@ -33,7 +39,7 @@ type sender interface {
 	TryProduce(context.Context, *kgo.Record, func(*kgo.Record, error))
 }
 
-func NewProducer(client sender, topic string, timeout time.Duration, meter metric.Meter, log *slog.Logger, tracer trace.Tracer) (*Producer, error) {
+func NewProducer(client sender, topic string, timeout time.Duration, meter metric.Meter, log *slog.Logger, tracer trace.Tracer, policy *retry.Policy) (*Producer, error) {
 	published, err := meter.Int64Counter("tripgo.events.published")
 	if err != nil {
 		return nil, err
@@ -42,36 +48,49 @@ func NewProducer(client sender, topic string, timeout time.Duration, meter metri
 	if err != nil {
 		return nil, err
 	}
-	return &Producer{client: client, timeout: timeout, topic: topic, published: published, duration: duration, log: log, tracer: tracer}, nil
+	return &Producer{policy: policy, client: client, timeout: timeout, topic: topic, published: published, duration: duration, log: log, tracer: tracer}, nil
 }
 
 func (p *Producer) Write(ctx context.Context, r *kgo.Record) error {
-	ack := make(chan error, 1)
-	p.send(ctx, r, func(err error) { ack <- err })
-	return <-ack
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	return p.policy.Do(ctx, "kafka", retryKafka, func(ctx context.Context) error {
+		return p.publish(ctx, r)
+	})
 }
 
-func (p *Producer) send(parent context.Context, r *kgo.Record, done func(error)) {
-	ctx, cancel := context.WithTimeout(parent, p.timeout)
-	destination := r.Topic
-	ctx, span := p.tracer.Start(ctx, "publish", trace.WithSpanKind(trace.SpanKindProducer), trace.WithAttributes(attribute.String("messaging.destination.name", destination)))
+func retryKafka(err error) bool {
+	return kerr.IsRetriable(err) || retry.Timeout(err) ||
+		errors.Is(err, kgo.ErrMaxBuffered) || errors.Is(err, kgo.ErrRecordTimeout) || errors.Is(err, kgo.ErrRecordRetries)
+}
+
+func (p *Producer) publish(ctx context.Context, r *kgo.Record) error {
+	destination := attribute.String("messaging.destination.name", r.Topic)
+	ctx, span := p.tracer.Start(ctx, "publish", trace.WithSpanKind(trace.SpanKindProducer), trace.WithAttributes(destination))
+	defer span.End()
 	inject(ctx, r)
+	// Оставляем traceparent вызвавшей стороне, а franz-go передаём отдельную копию для каждой попытки.
+	record := *r
+	record.Headers = slices.Clone(r.Headers)
 	start := time.Now()
-	var once sync.Once
-	finish := func(err error) {
-		once.Do(func() {
-			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, "publish unconfirmed")
-			}
-			p.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attribute.String("messaging.destination.name", destination)))
-			done(err)
-			span.End()
-			cancel()
-		})
+	ack := make(chan error, 1)
+	p.client.TryProduce(ctx, &record, func(_ *kgo.Record, err error) { ack <- err })
+	var err error
+	select {
+	case err = <-ack:
+	case <-ctx.Done():
+		err = ctx.Err()
 	}
-	stop := context.AfterFunc(ctx, func() { finish(ctx.Err()) })
-	p.client.TryProduce(ctx, r, func(_ *kgo.Record, err error) { stop(); finish(err) })
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "publish unconfirmed")
+	}
+	p.duration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(destination))
+	return err
+}
+
+func (p *Producer) Wait() {
+	p.pending.Wait()
 }
 
 const completed = "trip.completed"
@@ -124,5 +143,7 @@ func (p *Producer) Completed(ctx context.Context, t trip.Trip) {
 		report(err)
 		return
 	}
-	p.send(context.WithoutCancel(ctx), record, report)
+	p.pending.Go(func() {
+		report(p.Write(context.WithoutCancel(ctx), record))
+	})
 }

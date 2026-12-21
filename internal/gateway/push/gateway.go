@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -111,7 +112,10 @@ func (g *Gateway) RequestPosition(ctx context.Context, driverID, tripID uuid.UUI
 	defer response.Body.Close()
 	_, readErr := io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	if response.StatusCode != http.StatusAccepted {
-		return &StatusError{Status: response.StatusCode}
+		return &StatusError{
+			Status:     response.StatusCode,
+			retryAfter: response.Header.Get("Retry-After"),
+		}
 	}
 	if readErr != nil {
 		return fmt.Errorf("read push response: %w", readErr)
@@ -124,7 +128,22 @@ func (g *Gateway) Close() {
 }
 
 type StatusError struct {
-	Status int
+	Status     int
+	retryAfter string
+}
+
+func (e *StatusError) RetryAfter() (time.Duration, bool) {
+	if e.Status != http.StatusTooManyRequests || e.retryAfter == "" {
+		return 0, false
+	}
+	if seconds, err := strconv.ParseUint(e.retryAfter, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second, true
+	}
+	at, err := http.ParseTime(e.retryAfter)
+	if err != nil {
+		return 0, false
+	}
+	return max(0, time.Until(at)), true
 }
 
 func (e *StatusError) Error() string {

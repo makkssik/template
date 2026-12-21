@@ -35,7 +35,13 @@ type Consumer struct {
 }
 
 func NewClient(brokers []string, timeout time.Duration) (*kgo.Client, error) {
-	return kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.RecordDeliveryTimeout(timeout), kgo.ProduceRequestTimeout(timeout))
+	// Обычные повторы публикации выполняет Producer.Write в рамках общего дедлайна.
+	return kgo.NewClient(
+		kgo.SeedBrokers(brokers...),
+		kgo.RecordRetries(0),
+		kgo.RecordDeliveryTimeout(timeout),
+		kgo.ProduceRequestTimeout(timeout),
+	)
 }
 
 func NewConsumer(client *kgo.Client, handler Handler, group, topic string, timeout time.Duration, meter metric.Meter, logger *slog.Logger, tracer trace.Tracer) (*Consumer, error) {
